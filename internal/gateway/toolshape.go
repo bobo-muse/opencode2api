@@ -177,14 +177,30 @@ func officialTool(protocol wire.Protocol, name string, v1 bool, platform string)
 	}
 }
 
-// officialToolset renders the full official set for a lane.
-func officialToolset(protocol wire.Protocol, v1 bool, platform string) []any {
+// officialToolset renders the full official set for a lane. Tools in
+// unavailable have no client equivalent: their description is prefixed
+// so the model does not call a tool the client cannot execute (fork).
+func officialToolset(protocol wire.Protocol, v1 bool, platform string, unavailable map[string]bool) []any {
 	names := officialToolNames(v1)
 	tools := make([]any, 0, len(names))
 	for _, name := range names {
-		tools = append(tools, officialTool(protocol, name, v1, platform))
+		tool := officialTool(protocol, name, v1, platform)
+		if unavailable[name] {
+			markToolUnavailable(protocol, tool)
+		}
+		tools = append(tools, tool)
 	}
 	return tools
+}
+
+func markToolUnavailable(protocol wire.Protocol, tool map[string]any) {
+	target := tool
+	if protocol == wire.Chat {
+		target = jsonutil.MapAt(tool, "function")
+	}
+	if description, ok := target["description"].(string); ok {
+		target["description"] = "UNAVAILABLE in this environment: do not call this tool, it will fail. " + description
+	}
 }
 
 // v2ShellDescription renders the client's supplied platform without inferring
@@ -289,10 +305,16 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 		}
 		shaped = append(shaped, entry)
 	}
-	shaped = append(shaped, officialToolset(protocol, v1, platform)...)
-	payload["tools"] = shaped
 	officialNames := officialToolNames(v1)
 	bindOfficialToolAliases(renames, declaredNames, officialNames)
+	unavailable := make(map[string]bool)
+	for _, official := range officialNames {
+		if _, bound := renames.Official(official); !bound {
+			unavailable[official] = true
+		}
+	}
+	shaped = append(shaped, officialToolset(protocol, v1, platform, unavailable)...)
+	payload["tools"] = shaped
 	declared := make(map[string]string, len(declaredNames))
 	for _, name := range declaredNames {
 		if wireName, ok := renames.Wire(name); ok {
