@@ -76,7 +76,7 @@ type exit struct {
 // newExitWithStack builds one userspace tunnel for reg. A valid source pins
 // the outer IPv6 socket and tries IPv6 endpoints first. IPv4 endpoints remain
 // available as a fallback when the host cannot reach Cloudflare over IPv6.
-func newExitWithStack(ctx context.Context, reg registration, stack Stack, source netip.Addr, socks string) (*exit, error) {
+func newExitWithStack(ctx context.Context, reg registration, stack Stack, source netip.Addr, socks string, socksFallbackDirect bool) (*exit, error) {
 	normalized, err := ParseStack(string(stack))
 	if err != nil {
 		return nil, err
@@ -140,7 +140,7 @@ func newExitWithStack(ctx context.Context, reg registration, stack Stack, source
 		// shared address the prefix was supposed to avoid.
 		endpoints = preferIPv6Endpoints(endpoints)
 	}
-	wg := device.NewDevice(tunDevice, &simpleBind{source: source, socks: socks}, device.NewLogger(device.LogLevelError, "warp: "))
+	wg := device.NewDevice(tunDevice, &simpleBind{source: source, socks: socks, socksFallbackDirect: socksFallbackDirect}, device.NewLogger(device.LogLevelError, "warp: "))
 	uapi := fmt.Sprintf(
 		"private_key=%s\npublic_key=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\nendpoint=%s\npersistent_keepalive_interval=25\n",
 		privateKey, peerKey, endpoints[0],

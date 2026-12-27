@@ -95,6 +95,9 @@ type WarpConfig struct {
 	Socks5 []string `json:"socks5,omitempty"`
 	// Socks5File is re-read on every WARP exit creation for hot updates.
 	Socks5File string `json:"socks5_file,omitempty"`
+	// SocksFallbackDirect: exit falls back to direct WARP when its
+	// SOCKS relay is unreachable. Nil means true.
+	SocksFallbackDirect *bool `json:"socks_fallback_direct,omitempty"`
 }
 
 // Normalize fills the defaults and canonicalizes the stack name.
