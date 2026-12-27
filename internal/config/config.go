@@ -89,6 +89,10 @@ type WarpConfig struct {
 	// configured proxy/direct lane instead. Matching is exact after the model
 	// alias has been resolved.
 	ExcludeModels []string `json:"exclude_models,omitempty"`
+	// ExcludeSystemOne routes System One decision models (jev) around
+	// WARP. Off by default: routing follows the operator's config and
+	// entrance choice, never a hardcoded protocol bypass (fork change).
+	ExcludeSystemOne bool `json:"exclude_systemone,omitempty"`
 	// SourceIPv6 is an outer IPv6 prefix (usually a routed /64) each WARP exit
 	// binds its WireGuard socket to. Rotating the source is what gives a
 	// replacement exit a new public egress; without it, exits share one
