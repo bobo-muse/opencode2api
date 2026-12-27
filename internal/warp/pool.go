@@ -106,14 +106,28 @@ type Pool struct {
 	// refillPaused keeps every refill trigger quiet until it expires.
 	refillFailures int
 	refillPaused   time.Time
-	wait           sync.WaitGroup
-	createMu       sync.Mutex
+	// replacing counts penalized exits whose replacement registration is
+	// still in flight. A penalized exit stays in the ring until its
+	// replacement is placed (or registration fails and it is restored), so
+	// rotation never drops Active to zero by itself; Acquire skips it.
+	replacing int
+	// noUsableSince is when the ring last lost its last unpenalized exit.
+	// Health uses it to tell a rotation still inside its grace window from
+	// a pool that has genuinely had no usable exit for a while.
+	noUsableSince time.Time
+	wait          sync.WaitGroup
+	createMu      sync.Mutex
 }
 
 type Lease struct {
 	pool *Pool
 	exit *exit
 	once sync.Once
+	// probe marks a lease on a freshly registered exit that is not in the
+	// active ring yet. It is promoted into the ring only when the probe
+	// outcome is reported good (see ReportProbe); until then no live
+	// traffic can draw it and a bad outcome costs the ring nothing.
+	probe bool
 }
 
 // Snapshot is a point-in-time view of a pool for health and admin reporting.
@@ -131,6 +145,16 @@ type Snapshot struct {
 	Standby int
 	Cooling int
 	Egress  []string
+	// Usable counts active exits that are not penalized: the ones Acquire
+	// can actually hand out. Active includes penalized exits still waiting
+	// for their replacement.
+	Usable int
+	// Replacing counts penalized exits whose replacement registration is
+	// still in flight.
+	Replacing int
+	// NoUsableFor is how long the ring has had no usable exit (0 when it
+	// has one). Health grants a grace window on it during rotation.
+	NoUsableFor time.Duration
 }
 
 // Options configure a WARP pool.
@@ -300,6 +324,9 @@ func (p *Pool) Acquire(ctx context.Context) (*Lease, error) {
 			index := p.next % len(p.active)
 			p.next = (p.next + 1) % len(p.active)
 			active := p.active[index]
+			if active.isPenalized() {
+				continue
+			}
 			if active.addRef() {
 				p.inflight++
 				p.mu.Unlock()
@@ -377,6 +404,124 @@ func (p *Pool) Fail(lease *Lease, reason string) {
 	p.penalize(lease.exit, reason)
 }
 
+// AcquireProbe registers a brand-new exit and leases it for verification
+// only. The exit is not in the active ring: live traffic cannot draw it,
+// and whatever the probe finds, no active exit is penalized or rotated.
+// createExit already refuses egress blocks that are active or cooling, so a
+// probe lease always sits on a fresh quota scope. Report the outcome with
+// ReportProbe (or FailProbe on a transport error) before Release: a good
+// outcome promotes the exit into the ring, a bad one cools its egress and
+// retires it. Releasing without reporting retires it unverified.
+func (p *Pool) AcquireProbe(ctx context.Context) (*Lease, error) {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	fresh, err := p.createExit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !fresh.addRef() {
+		p.releaseReservation(fresh)
+		fresh.close()
+		return nil, ErrClosed
+	}
+	return &Lease{pool: p, exit: fresh, probe: true}, nil
+}
+
+// ReportProbe records a probe lease's upstream outcome and settles the exit:
+// a response that would rotate a live exit (403/429) cools the probed egress
+// and retires the exit without touching the ring; anything else promotes it
+// into the ring, taking a penalized exit's slot when the ring is full.
+// It reports whether the exit was promoted.
+func (p *Pool) ReportProbe(lease *Lease, status int, body []byte, retryAfter time.Duration) bool {
+	if lease == nil || lease.exit == nil || !lease.probe {
+		return false
+	}
+	rotate, reason := lease.exit.observe(status, body)
+	if rotate {
+		p.discardProbe(lease, reason, max(retryAfter, egressCooldown))
+		return false
+	}
+	return p.promoteProbe(lease)
+}
+
+// FailProbe settles a probe lease whose request never got an HTTP response:
+// the tunnel is suspect, so the exit is retired. Its egress is not cooled —
+// a broken handshake says nothing about the quota scope.
+func (p *Pool) FailProbe(lease *Lease, reason string) {
+	if lease == nil || lease.exit == nil || !lease.probe {
+		return
+	}
+	p.discardProbe(lease, reason, 0)
+}
+
+func (p *Pool) discardProbe(lease *Lease, reason string, cooldown time.Duration) {
+	probed := lease.exit
+	p.mu.Lock()
+	if cooldown > 0 {
+		if key := probed.egressKey(); key != "" {
+			p.cooling[key] = time.Now().Add(cooldown)
+		}
+	}
+	p.mu.Unlock()
+	p.releaseReservation(probed)
+	if p.logger != nil {
+		p.logger.Warnf("Discarding probed WARP egress %s (%s)", probed.id, reason)
+	}
+	probed.retire()
+}
+
+func (p *Pool) promoteProbe(lease *Lease) bool {
+	probed := lease.exit
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		p.releaseReservation(probed)
+		probed.retire()
+		return false
+	}
+	var evicted *exit
+	switch {
+	case len(p.active) < p.size:
+		p.active = append(p.active, probed)
+	default:
+		// Ring full: a verified exit is worth more than a penalized one
+		// still waiting for its replacement.
+		for index, candidate := range p.active {
+			if candidate.isPenalized() {
+				evicted = candidate
+				p.active[index] = probed
+				break
+			}
+		}
+	}
+	if evicted == nil && p.activeIndexLocked(probed) < 0 {
+		p.mu.Unlock()
+		p.releaseReservation(probed)
+		probed.retire()
+		if p.logger != nil {
+			p.logger.Infof("Probed WARP egress %s verified but ring is full; retiring it", probed.id)
+		}
+		return false
+	}
+	if p.usableLocked() > 0 {
+		p.noUsableSince = time.Time{}
+	}
+	p.notifyLocked()
+	p.mu.Unlock()
+	if evicted != nil {
+		evicted.retire()
+	}
+	if p.logger != nil {
+		p.logger.Infof("Probed WARP egress %s verified and promoted at %s", probed.id, probed.egress)
+	}
+	p.startRefill()
+	return true
+}
+
 func (p *Pool) Size() int { return p.size }
 
 // Snapshot reports the pool's current capacity and the public egress address
@@ -384,8 +529,14 @@ func (p *Pool) Size() int { return p.size }
 func (p *Pool) Snapshot() Snapshot {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	snapshot := Snapshot{Stack: string(p.stack), Size: p.size, Preload: p.preload, Active: len(p.active), Cooling: len(p.cooling)}
+	snapshot := Snapshot{Stack: string(p.stack), Size: p.size, Preload: p.preload, Active: len(p.active), Cooling: len(p.cooling), Replacing: p.replacing}
+	if !p.noUsableSince.IsZero() {
+		snapshot.NoUsableFor = time.Since(p.noUsableSince)
+	}
 	for _, active := range p.active {
+		if !active.isPenalized() {
+			snapshot.Usable++
+		}
 		if active.idle() {
 			snapshot.Standby++
 		}
@@ -415,13 +566,19 @@ func (p *Pool) penalizeFor(bad *exit, reason string, cooldown time.Duration) {
 		p.mu.Unlock()
 		return
 	}
+	_ = index
 	if key := bad.egressKey(); key != "" {
 		p.cooling[key] = time.Now().Add(cooldown)
 		delete(p.reserved, key)
 	}
-	p.active = append(p.active[:index], p.active[index+1:]...)
-	if p.next >= len(p.active) {
-		p.next = 0
+	// Replace before removing: the penalized exit stays in the ring (Acquire
+	// skips it) until replace() either places a fresh exit or fails and
+	// restores this one. Removing it first made Active hit zero for the
+	// whole registration window whenever it was the last exit, flapping
+	// healthz to 503 even though rotation was proceeding normally.
+	p.replacing++
+	if p.usableLocked() == 0 && p.noUsableSince.IsZero() {
+		p.noUsableSince = time.Now()
 	}
 	p.notifyLocked()
 	p.wait.Add(1)
@@ -441,6 +598,7 @@ func (p *Pool) penalizeFor(bad *exit, reason string, cooldown time.Duration) {
 func (p *Pool) replace(old *exit, reason string) {
 	replacement, err := p.createExit(p.ctx)
 	p.mu.Lock()
+	p.replacing--
 	if p.closed {
 		p.mu.Unlock()
 		if replacement != nil {
@@ -451,16 +609,26 @@ func (p *Pool) replace(old *exit, reason string) {
 		return
 	}
 	if err != nil {
-		restored := len(p.active) == 0
+		// Registration failed (duplicate egress, rate limit, ...). Restore
+		// the penalized exit when it is the only thing the ring has: an
+		// exhausted exit that might recover beats an empty ring, and the
+		// next 429 will penalize it again. With other usable exits around,
+		// drop it for real.
+		restored := p.usableLocked() == 0
 		if restored {
 			old.clearPenalty()
 			if key := old.egressKey(); key != "" {
 				p.reserved[key] = true
 				delete(p.cooling, key)
 			}
-			p.active = append(p.active, old)
-			p.notifyLocked()
+			if p.activeIndexLocked(old) < 0 {
+				p.active = append(p.active, old)
+			}
+			p.noUsableSince = time.Time{}
+		} else {
+			p.removeActiveLocked(old)
 		}
+		p.notifyLocked()
 		p.mu.Unlock()
 		if !restored {
 			old.retire()
@@ -475,31 +643,50 @@ func (p *Pool) replace(old *exit, reason string) {
 		p.startRefill()
 		return
 	}
-	if p.activeIndexLocked(old) >= 0 {
+	// Swap in place: the fresh exit takes the penalized one's slot, so the
+	// ring size never dips during rotation.
+	if index := p.activeIndexLocked(old); index >= 0 {
+		p.active[index] = replacement
+	} else if len(p.active) < p.size {
+		p.active = append(p.active, replacement)
+	} else {
 		p.mu.Unlock()
 		p.releaseReservation(replacement)
 		replacement.close()
 		old.retire()
 		return
 	}
-	placed := false
-	if len(p.active) < p.size {
-		p.active = append(p.active, replacement)
-		placed = true
+	if p.usableLocked() > 0 {
+		p.noUsableSince = time.Time{}
 	}
 	p.notifyLocked()
 	p.mu.Unlock()
-	if !placed {
-		p.releaseReservation(replacement)
-		replacement.close()
-		old.retire()
-		return
-	}
 	if p.logger != nil {
 		p.logger.Infof("OpenCode WARP egress %s replaced by %s at %s (%s)", old.id, replacement.id, replacement.egress, reason)
 	}
 	old.retire()
 	p.startRefill()
+}
+
+// usableLocked counts ring exits Acquire can hand out (not penalized).
+func (p *Pool) usableLocked() int {
+	usable := 0
+	for _, active := range p.active {
+		if !active.isPenalized() {
+			usable++
+		}
+	}
+	return usable
+}
+
+// removeActiveLocked drops target from the ring if present.
+func (p *Pool) removeActiveLocked(target *exit) {
+	if index := p.activeIndexLocked(target); index >= 0 {
+		p.active = append(p.active[:index], p.active[index+1:]...)
+		if p.next >= len(p.active) {
+			p.next = 0
+		}
+	}
 }
 
 func (p *Pool) refill() {
@@ -523,6 +710,9 @@ func (p *Pool) refill() {
 	if err == nil {
 		p.refillFailures = 0
 		p.refillPaused = time.Time{}
+	}
+	if placed && p.usableLocked() > 0 {
+		p.noUsableSince = time.Time{}
 	}
 	if placed || p.closed {
 		p.notifyLocked()
@@ -649,7 +839,7 @@ func (p *Pool) scaleDown() {
 	if surplus := len(p.active) - want; surplus > 0 {
 		kept := p.active[:0]
 		for _, candidate := range p.active {
-			if surplus > 0 && candidate.idle() {
+			if surplus > 0 && candidate.idle() && !candidate.isPenalized() {
 				dropped = append(dropped, candidate)
 				surplus--
 				continue
@@ -805,6 +995,20 @@ func (l *Lease) Release() {
 			l.exit.release()
 		}
 		if l.pool != nil {
+			if l.probe {
+				// A probe exit that was promoted sits in the ring and is
+				// released like any other; one that was never settled (no
+				// ReportProbe/FailProbe) is retired so its reservation and
+				// tunnel do not leak. Settled-but-discarded exits are
+				// already retired, making this a no-op for them.
+				l.pool.mu.Lock()
+				inRing := l.pool.activeIndexLocked(l.exit) >= 0
+				l.pool.mu.Unlock()
+				if !inRing {
+					l.pool.releaseReservation(l.exit)
+					l.exit.retire()
+				}
+			}
 			l.pool.released()
 		}
 	})

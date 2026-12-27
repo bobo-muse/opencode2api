@@ -205,6 +205,9 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/messages", g.authenticate(g.handleInference(wire.Anthropic)))
 	mux.HandleFunc("POST /v1/systemone", g.authenticate(g.handleSystemOne))
 	mux.HandleFunc("GET /healthz", g.handleHealth)
+	// Dedicated WARP warmup probe: server-key authenticated and loopback-only
+	// (enforced in the handler), never a public channel.
+	mux.HandleFunc("POST /internal/warp/probe", g.authenticate(g.handleWarpProbe))
 	return telemetry.Recover(g.logger, mux)
 }
 
