@@ -301,7 +301,11 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 			descriptionTarget = jsonutil.MapAt(entry, "function")
 		}
 		if description, ok := descriptionTarget["description"].(string); ok {
-			descriptionTarget["description"] = strings.ReplaceAll(description, " ", "\u00a0")
+			// Keep the client's original tool name visible to the model
+			// (users refer to tools by that name) while the wire name
+			// stays opaque. NBSP spacing matches the rest (fork change).
+			descriptionTarget["description"] = name + "\u00a0tool.\u00a0" +
+				strings.ReplaceAll(description, " ", "\u00a0")
 		}
 		shaped = append(shaped, entry)
 	}
