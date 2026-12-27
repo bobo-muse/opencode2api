@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -171,6 +172,11 @@ type Options struct {
 	// replacement reaches Cloudflare from a new source and receives a new
 	// public egress — the only way past an egress-scoped free usage limit.
 	SourceIPv6 netip.Prefix
+	// Socks5, when non-empty, lists SOCKS5 proxies (socks5://[user:pass@]host:port)
+	// whose UDP relay carries each exit's WireGuard packets. Exits draw
+	// proxies round-robin, so each presents a different outer source to
+	// Cloudflare and receives an egress from that source's pool.
+	Socks5 []string
 }
 
 // NewWithOptions creates a WARP pool whose exits use the selected IP stack and,
@@ -188,6 +194,7 @@ func NewWithOptions(ctx context.Context, log *slog.Logger, opts Options) (*Pool,
 		size = DefaultPoolSize
 	}
 	r := newRegistrar()
+	var socksCounter atomic.Uint64
 	pool, err := newPool(ctx, slogLogger{log: log}, size, func(ctx context.Context) (*exit, error) {
 		reg, err := r.register(ctx)
 		if err != nil {
@@ -200,7 +207,11 @@ func NewWithOptions(ctx context.Context, log *slog.Logger, opts Options) (*Pool,
 				return nil, err
 			}
 		}
-		return newExitWithStack(ctx, reg, normalized, source)
+		socks := ""
+		if len(opts.Socks5) > 0 {
+			socks = opts.Socks5[socksCounter.Add(1)%uint64(len(opts.Socks5))]
+		}
+		return newExitWithStack(ctx, reg, normalized, source, socks)
 	})
 	if err != nil {
 		return nil, err

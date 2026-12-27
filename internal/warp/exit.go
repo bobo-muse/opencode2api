@@ -76,7 +76,7 @@ type exit struct {
 // newExitWithStack builds one userspace tunnel for reg. A valid source pins
 // the outer IPv6 socket and tries IPv6 endpoints first. IPv4 endpoints remain
 // available as a fallback when the host cannot reach Cloudflare over IPv6.
-func newExitWithStack(ctx context.Context, reg registration, stack Stack, source netip.Addr) (*exit, error) {
+func newExitWithStack(ctx context.Context, reg registration, stack Stack, source netip.Addr, socks string) (*exit, error) {
 	normalized, err := ParseStack(string(stack))
 	if err != nil {
 		return nil, err
@@ -130,14 +130,17 @@ func newExitWithStack(ctx context.Context, reg registration, stack Stack, source
 		tunDevice.Close()
 		return nil, err
 	}
-	if source.IsValid() {
+	if socks != "" {
+		// The SOCKS5 UDP relay is IPv4; try IPv4 endpoints first.
+		endpoints = preferIPv4Endpoints(endpoints)
+	} else if source.IsValid() {
 		// Try IPv6 endpoints first so the rotating source is used, but keep
 		// the IPv4 ones behind them: a host (or network) that cannot reach
 		// Cloudflare over IPv6 still gets a working tunnel, just with the
 		// shared address the prefix was supposed to avoid.
 		endpoints = preferIPv6Endpoints(endpoints)
 	}
-	wg := device.NewDevice(tunDevice, &simpleBind{source: source}, device.NewLogger(device.LogLevelError, "warp: "))
+	wg := device.NewDevice(tunDevice, &simpleBind{source: source, socks: socks}, device.NewLogger(device.LogLevelError, "warp: "))
 	uapi := fmt.Sprintf(
 		"private_key=%s\npublic_key=%s\nallowed_ip=0.0.0.0/0\nallowed_ip=::/0\nendpoint=%s\npersistent_keepalive_interval=25\n",
 		privateKey, peerKey, endpoints[0],
@@ -184,6 +187,18 @@ func preferIPv6Endpoints(endpoints []string) []string {
 		}
 	}
 	return append(ordered, ipv4...)
+}
+
+func preferIPv4Endpoints(endpoints []string) []string {
+	var v4, v6 []string
+	for _, ep := range endpoints {
+		if addr, err := netip.ParseAddrPort(ep); err == nil && addr.Addr().Is4() {
+			v4 = append(v4, ep)
+		} else {
+			v6 = append(v6, ep)
+		}
+	}
+	return append(v4, v6...)
 }
 
 func resolveEndpoints(ctx context.Context, candidates []string, fallback string) ([]string, error) {

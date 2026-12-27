@@ -17,6 +17,8 @@ type simpleBind struct {
 	ipv4   *net.UDPConn
 	ipv6   *net.UDPConn
 	source netip.Addr
+	socks  string
+	relay  *socksRelay
 	closed bool
 }
 
@@ -31,6 +33,15 @@ func (b *simpleBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 		return nil, 0, conn.ErrBindAlreadyOpen
 	}
 	b.closed = false
+	if b.socks != "" {
+		relay, err := dialSocksRelay(b.socks)
+		if err != nil {
+			return nil, 0, err
+		}
+		b.relay = relay
+		return []conn.ReceiveFunc{relay.receiveFunc()},
+			uint16(relay.udp.LocalAddr().(*net.UDPAddr).Port), nil
+	}
 	if b.source.IsValid() {
 		v6, err := b.listenIPv6(port)
 		if err != nil {
@@ -126,6 +137,10 @@ func (b *simpleBind) Close() error {
 		errs = append(errs, b.ipv6.Close())
 		b.ipv6 = nil
 	}
+	if b.relay != nil {
+		b.relay.close()
+		b.relay = nil
+	}
 	return errors.Join(errs...)
 }
 
@@ -137,6 +152,20 @@ func (b *simpleBind) Send(bufs [][]byte, endpoint conn.Endpoint) error {
 		return conn.ErrWrongEndpointType
 	}
 	b.mu.Lock()
+	relay := b.relay
+	if relay != nil {
+		closed := b.closed
+		b.mu.Unlock()
+		if closed {
+			return net.ErrClosed
+		}
+		for _, buf := range bufs {
+			if err := relay.send(buf, ep.addr); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var udp *net.UDPConn
 	if ep.addr.Addr().Is4() {
 		udp = b.ipv4
