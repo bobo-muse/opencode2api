@@ -35,12 +35,13 @@ func (b *simpleBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	b.closed = false
 	if b.socks != "" {
 		relay, err := dialSocksRelay(b.socks)
-		if err != nil {
-			return nil, 0, err
+		if err == nil {
+			b.relay = relay
+			return []conn.ReceiveFunc{relay.receiveFunc()},
+				uint16(relay.udp.LocalAddr().(*net.UDPAddr).Port), nil
 		}
-		b.relay = relay
-		return []conn.ReceiveFunc{relay.receiveFunc()},
-			uint16(relay.udp.LocalAddr().(*net.UDPAddr).Port), nil
+		// SOCKS relay unreachable (e.g. trial proxies expired): fall
+		// through to a direct outer socket so the exit still works.
 	}
 	if b.source.IsValid() {
 		v6, err := b.listenIPv6(port)
