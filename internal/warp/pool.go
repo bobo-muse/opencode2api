@@ -188,6 +188,9 @@ type Options struct {
 	// SocksFallbackDirect allows an exit whose SOCKS relay is
 	// unreachable to fall back to a direct outer socket.
 	SocksFallbackDirect bool
+	// SocksAutoRemove deletes a proxy marked bad (repeated relay dial
+	// failures) from Socks5File. Bad proxies are skipped either way.
+	SocksAutoRemove bool
 }
 
 // NewWithOptions creates a WARP pool whose exits use the selected IP stack and,
@@ -225,10 +228,14 @@ func NewWithOptions(ctx context.Context, log *slog.Logger, opts Options) (*Pool,
 			}
 		}
 		socks := ""
-		if len(socksList) > 0 {
-			socks = socksList[socksCounter.Add(1)%uint64(len(socksList))]
+		for tries := 0; tries < len(socksList); tries++ {
+			cand := socksList[socksCounter.Add(1)%uint64(len(socksList))]
+			if socksUsable(cand) {
+				socks = cand
+				break
+			}
 		}
-		return newExitWithStack(ctx, reg, normalized, source, socks, opts.SocksFallbackDirect)
+		return newExitWithStack(ctx, reg, normalized, source, socks, opts.SocksFallbackDirect, opts.Socks5File, opts.SocksAutoRemove)
 	})
 	if err != nil {
 		return nil, err

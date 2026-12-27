@@ -102,6 +102,9 @@ type WarpConfig struct {
 	// SocksFallbackDirect: exit falls back to direct WARP when its
 	// SOCKS relay is unreachable. Nil means true.
 	SocksFallbackDirect *bool `json:"socks_fallback_direct,omitempty"`
+	// SocksAutoRemove deletes repeatedly-failing SOCKS proxies from
+	// the socks file (they are skipped while marked bad either way).
+	SocksAutoRemove *bool `json:"socks_auto_remove,omitempty"`
 }
 
 // Normalize fills the defaults and canonicalizes the stack name.
