@@ -90,6 +90,9 @@ type WarpConfig struct {
 	// replacement exit a new public egress; without it, exits share one
 	// address and an egress-scoped free quota stays exhausted.
 	SourceIPv6 string `json:"source_ipv6,omitempty"`
+	// Socks5 lists SOCKS5 proxies whose UDP relay carries the WireGuard
+	// outer packets, one per exit round-robin (fork addition).
+	Socks5 []string `json:"socks5,omitempty"`
 }
 
 // Normalize fills the defaults and canonicalizes the stack name.
