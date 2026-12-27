@@ -15,6 +15,7 @@ import (
 	"opencode2api/internal/identity"
 	"opencode2api/internal/models"
 	wire "opencode2api/internal/protocol"
+	"opencode2api/internal/telemetry"
 )
 
 // warpProbeRequest is the body of POST /internal/warp/probe. Model defaults
@@ -51,6 +52,10 @@ type warpProbeResponse struct {
 // exits, so it must never become a public free channel even on a deployment
 // whose server key leaks.
 func (g *Gateway) handleWarpProbe(w http.ResponseWriter, r *http.Request) {
+	if meta := telemetry.MetaFromRequest(r); meta != nil {
+		meta.Source = "warmup"
+	}
+	g.logger.Info("warp warmup probe", "component", "warp", "event", "warmup_probe", "source", "warmup")
 	if !isLoopbackRequest(r) {
 		wire.WriteError(w, wire.Chat, http.StatusForbidden, "warp probe is loopback-only", "forbidden", "")
 		return

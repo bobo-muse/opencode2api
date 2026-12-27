@@ -72,7 +72,7 @@ func DeriveRequestIDs(r *http.Request, body map[string]any, scope string) Reques
 	if signal == "" || signal == `{}` {
 		signal = RandomID("fallback", 16)
 	}
-	session := scopedSessionID(scope, signal)
+	session := RemapSession(scopedSessionID(scope, signal))
 	childSession := r.Header.Get("x-opencode-session-id")
 	if childSession != "" {
 		childSession = scopedSessionID(scope, childSession)

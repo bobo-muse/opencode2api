@@ -395,6 +395,9 @@ func (g *Gateway) handleInference(external wire.Protocol) http.HandlerFunc {
 		if meta != nil {
 			meta.Request = ids.Request
 			meta.Session = ids.Session
+			if meta.Source == "" {
+				meta.Source = "client"
+			}
 		}
 		stream := jsonutil.BoolAt(payload, "stream")
 		requestCtx, cancel := context.WithTimeout(r.Context(), time.Duration(g.cfg.Retry.TimeoutSeconds)*time.Second)
@@ -404,6 +407,22 @@ func (g *Gateway) handleInference(external wire.Protocol) http.HandlerFunc {
 			requestCtx, streamState = withAnonymousStreamState(requestCtx)
 		}
 		resp, upstreamRoute, err := g.doUpstream(requestCtx, route, bodies, ids)
+		if resp != nil {
+			var egresses []string
+			if meta != nil {
+				for _, leg := range meta.Legs {
+					if _, after, ok := strings.Cut(leg, "@warp:"); ok {
+						egresses = append(egresses, after)
+					}
+				}
+			}
+			if unfreeze := identity.RecordSessionResult(ids.Session, resp.StatusCode, egresses); len(unfreeze) > 0 && g.warp != nil {
+				for _, key := range unfreeze {
+					g.warp.UncoolEgress(key)
+				}
+				g.logger.Info("session rotated after consecutive 429s; egresses unfrozen", "component", "gateway", "event", "session_rotated", "source", "client", "unfrozen", len(unfreeze))
+			}
+		}
 		if err != nil {
 			// The error branch never forwards the last response body, so close
 			// it here; otherwise a block or a paused lane leaks one upstream
