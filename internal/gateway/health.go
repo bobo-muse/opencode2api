@@ -59,7 +59,20 @@ type healthWarp struct {
 	Active  int    `json:"active"`
 	Standby int    `json:"standby"`
 	Cooling int    `json:"cooling"`
+	// Usable is the subset of Active that can carry traffic right now
+	// (Active also counts penalized exits awaiting replacement).
+	Usable int `json:"usable"`
+	// Replacing counts penalized exits whose replacement registration is
+	// still in flight.
+	Replacing int `json:"replacing"`
 }
+
+// warpRotationGrace is how long health tolerates a ring with no usable exit
+// while a replacement registration is in flight. Rotation replaces before
+// removing, so this only covers the window where every exit is penalized at
+// once; past the grace the pool is genuinely unavailable and health says so
+// (503), it does not paper over a real outage.
+const warpRotationGrace = 3 * time.Minute
 
 // handleHealth reports readiness. It answers 503 while the model catalog is
 // pending or empty, while WARP is enabled but no exit is active, or while no
@@ -85,21 +98,28 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	staleAfter := max(2*time.Duration(g.cfg.Models.RefreshSeconds)*time.Second, time.Minute)
 	var warpStatus *healthWarp
-	warpActive := 0
+	warpUsable, warpReplacing := 0, 0
+	var warpNoUsableFor time.Duration
 	if g.warp != nil {
 		snapshot := g.warp.Snapshot()
-		warpActive = snapshot.Active
+		warpUsable = snapshot.Usable
+		warpReplacing = snapshot.Replacing
+		warpNoUsableFor = snapshot.NoUsableFor
 		warpStatus = &healthWarp{
-			Status:  "unavailable",
-			Stack:   snapshot.Stack,
-			Size:    snapshot.Size,
-			Preload: snapshot.Preload,
-			Active:  snapshot.Active,
-			Standby: snapshot.Standby,
-			Cooling: snapshot.Cooling,
+			Status:    "unavailable",
+			Stack:     snapshot.Stack,
+			Size:      snapshot.Size,
+			Preload:   snapshot.Preload,
+			Active:    snapshot.Active,
+			Standby:   snapshot.Standby,
+			Cooling:   snapshot.Cooling,
+			Usable:    snapshot.Usable,
+			Replacing: snapshot.Replacing,
 		}
-		if snapshot.Active > 0 {
+		if snapshot.Usable > 0 {
 			warpStatus.Status = "ready"
+		} else if snapshot.Replacing > 0 {
+			warpStatus.Status = "rotating"
 		}
 	}
 
@@ -129,9 +149,16 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	if zenKeys+goKeys == 0 && !g.cfg.Anonymous {
 		issues = append(issues, "no_upstream_keys")
 	}
-	warpBlocking := g.warp != nil && warpActive == 0
+	// No usable exit blocks readiness, except while a replacement is still
+	// registering inside the grace window: that is rotation proceeding, not
+	// an outage, and flapping 503 on it makes monitors cry wolf. The issue
+	// is still reported (status degraded) so the state stays visible.
+	warpRotating := g.warp != nil && warpUsable == 0 && warpReplacing > 0 && warpNoUsableFor < warpRotationGrace
+	warpBlocking := g.warp != nil && warpUsable == 0 && !warpRotating
 	if warpBlocking {
 		issues = append(issues, "warp_unavailable")
+	} else if warpRotating {
+		issues = append(issues, "warp_rotating")
 	}
 	// Proxies carry Go-tier traffic whenever Go keys exist, and every lane
 	// while WARP is off; free-model traffic alone does not need them.
