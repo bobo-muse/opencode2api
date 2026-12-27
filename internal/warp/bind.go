@@ -21,8 +21,12 @@ type simpleBind struct {
 	// socksFallbackDirect: when the SOCKS relay is unreachable, fall
 	// through to a direct outer socket instead of failing the exit.
 	socksFallbackDirect bool
-	relay               *socksRelay
-	closed              bool
+	// socksFile/socksAutoRemove: when the relay keeps failing and the
+	// proxy is marked bad, delete it from the socks file.
+	socksFile       string
+	socksAutoRemove bool
+	relay           *socksRelay
+	closed          bool
 }
 
 type simpleEndpoint struct {
@@ -38,6 +42,9 @@ func (b *simpleBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 	b.closed = false
 	if b.socks != "" {
 		relay, err := dialSocksRelay(b.socks)
+		if reportSocksResult(b.socks, err == nil) && b.socksAutoRemove && b.socksFile != "" {
+			removeSocksFromFile(b.socksFile, b.socks)
+		}
 		if err == nil {
 			b.relay = relay
 			return []conn.ReceiveFunc{relay.receiveFunc()},
