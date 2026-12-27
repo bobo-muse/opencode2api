@@ -93,6 +93,8 @@ type WarpConfig struct {
 	// Socks5 lists SOCKS5 proxies whose UDP relay carries the WireGuard
 	// outer packets, one per exit round-robin (fork addition).
 	Socks5 []string `json:"socks5,omitempty"`
+	// Socks5File is re-read on every WARP exit creation for hot updates.
+	Socks5File string `json:"socks5_file,omitempty"`
 }
 
 // Normalize fills the defaults and canonicalizes the stack name.

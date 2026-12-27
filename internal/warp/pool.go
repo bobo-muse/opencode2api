@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -177,6 +179,11 @@ type Options struct {
 	// proxies round-robin, so each presents a different outer source to
 	// Cloudflare and receives an egress from that source's pool.
 	Socks5 []string
+	// Socks5File, when set, is re-read on every exit creation (one
+	// socks5:// URL per line), so the proxy list hot-updates without a
+	// restart: new exits draw from the new list, live exits keep their
+	// relay until they rotate out.
+	Socks5File string
 }
 
 // NewWithOptions creates a WARP pool whose exits use the selected IP stack and,
@@ -207,9 +214,15 @@ func NewWithOptions(ctx context.Context, log *slog.Logger, opts Options) (*Pool,
 				return nil, err
 			}
 		}
+		socksList := opts.Socks5
+		if opts.Socks5File != "" {
+			if list, err := readSocksFile(opts.Socks5File); err == nil && len(list) > 0 {
+				socksList = list
+			}
+		}
 		socks := ""
-		if len(opts.Socks5) > 0 {
-			socks = opts.Socks5[socksCounter.Add(1)%uint64(len(opts.Socks5))]
+		if len(socksList) > 0 {
+			socks = socksList[socksCounter.Add(1)%uint64(len(socksList))]
 		}
 		return newExitWithStack(ctx, reg, normalized, source, socks)
 	})
@@ -1046,4 +1059,18 @@ func (l *Lease) String() string {
 		return "<nil>"
 	}
 	return fmt.Sprintf("%s/%s", l.exit.id, l.exit.egress)
+}
+
+func readSocksFile(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var list []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			list = append(list, line)
+		}
+	}
+	return list, nil
 }
