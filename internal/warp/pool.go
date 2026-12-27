@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -341,15 +342,33 @@ func (p *Pool) desiredLocked() int {
 }
 
 func (p *Pool) Acquire(ctx context.Context) (*Lease, error) {
+	return p.acquire(ctx, "")
+}
+
+// AcquireAffinity is Acquire with session affinity (fork): the same
+// session id hashes to the same starting exit, so a conversation stays
+// on one WARP egress instead of spreading its 429s across the pool.
+// Penalized exits are skipped forward as usual.
+func (p *Pool) AcquireAffinity(ctx context.Context, affinity string) (*Lease, error) {
+	return p.acquire(ctx, affinity)
+}
+
+func (p *Pool) acquire(ctx context.Context, affinity string) (*Lease, error) {
 	for {
 		p.mu.Lock()
 		if p.closed {
 			p.mu.Unlock()
 			return nil, ErrClosed
 		}
+		start := p.next
+		if affinity != "" && len(p.active) > 0 {
+			hash := fnv.New64a()
+			_, _ = hash.Write([]byte(affinity))
+			start = int(hash.Sum64() % uint64(len(p.active)))
+		}
 		for attempts := 0; attempts < len(p.active); attempts++ {
-			index := p.next % len(p.active)
-			p.next = (p.next + 1) % len(p.active)
+			index := (start + attempts) % len(p.active)
+			p.next = (index + 1) % len(p.active)
 			active := p.active[index]
 			if active.isPenalized() {
 				continue
@@ -572,6 +591,20 @@ func (p *Pool) Snapshot() Snapshot {
 		}
 	}
 	return snapshot
+}
+
+// UncoolEgress lifts the cooldown on one egress block and un-penalizes
+// any active exit on it (fork: a session-scoped 429 froze a healthy IP).
+func (p *Pool) UncoolEgress(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.cooling, key)
+	for _, e := range p.active {
+		if e.egressKey() == key {
+			e.clearPenalty()
+		}
+	}
+	p.notifyLocked()
 }
 
 func (p *Pool) penalize(bad *exit, reason string) {
