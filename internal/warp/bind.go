@@ -18,8 +18,11 @@ type simpleBind struct {
 	ipv6   *net.UDPConn
 	source netip.Addr
 	socks  string
-	relay  *socksRelay
-	closed bool
+	// socksFallbackDirect: when the SOCKS relay is unreachable, fall
+	// through to a direct outer socket instead of failing the exit.
+	socksFallbackDirect bool
+	relay               *socksRelay
+	closed              bool
 }
 
 type simpleEndpoint struct {
@@ -39,6 +42,9 @@ func (b *simpleBind) Open(port uint16) ([]conn.ReceiveFunc, uint16, error) {
 			b.relay = relay
 			return []conn.ReceiveFunc{relay.receiveFunc()},
 				uint16(relay.udp.LocalAddr().(*net.UDPAddr).Port), nil
+		}
+		if !b.socksFallbackDirect {
+			return nil, 0, err
 		}
 		// SOCKS relay unreachable (e.g. trial proxies expired): fall
 		// through to a direct outer socket so the exit still works.

@@ -184,6 +184,9 @@ type Options struct {
 	// restart: new exits draw from the new list, live exits keep their
 	// relay until they rotate out.
 	Socks5File string
+	// SocksFallbackDirect allows an exit whose SOCKS relay is
+	// unreachable to fall back to a direct outer socket.
+	SocksFallbackDirect bool
 }
 
 // NewWithOptions creates a WARP pool whose exits use the selected IP stack and,
@@ -224,7 +227,7 @@ func NewWithOptions(ctx context.Context, log *slog.Logger, opts Options) (*Pool,
 		if len(socksList) > 0 {
 			socks = socksList[socksCounter.Add(1)%uint64(len(socksList))]
 		}
-		return newExitWithStack(ctx, reg, normalized, source, socks)
+		return newExitWithStack(ctx, reg, normalized, source, socks, opts.SocksFallbackDirect)
 	})
 	if err != nil {
 		return nil, err
