@@ -41,6 +41,11 @@ const (
 // already active or cooling down.
 var errDuplicateEgress = errors.New("WARP egress is already active or cooling down")
 
+// errPerIPFull reports that every outer source (each SOCKS5 proxy and
+// the direct lane) already holds PerIPSize exits, so the pool must not
+// grow even when the total Size ceiling has room.
+var errPerIPFull = errors.New("WARP per-IP pool limit reached for every source")
+
 // scaleDownDelay keeps exits created for a burst hot for a while after the
 // burst, so a following burst reuses them instead of paying for new
 // registrations.
@@ -93,7 +98,13 @@ type Pool struct {
 	size    int
 	preload int
 	stack   Stack
-	newExit func(context.Context) (*exit, error)
+	// perIPSize caps exits per outer source (SOCKS5 URL or "direct");
+	// 0 disables the per-source cap (legacy behaviour).
+	perIPSize int
+	// pickSource chooses the outer source for a new exit given current
+	// per-source counts; ok=false when every source is at its cap.
+	pickSource func(counts map[string]int) (source string, ok bool)
+	newExit    func(context.Context, string) (*exit, error)
 
 	mu        sync.Mutex
 	active    []*exit
@@ -167,6 +178,9 @@ type Options struct {
 	// as a preload even while the pool is idle; beyond that the pool keeps as
 	// many exits hot as the current concurrency needs and never exceeds Size.
 	Size int
+	// PerIPSize caps exits per outer source IP: each SOCKS5 proxy and
+	// the direct lane share this limit. Zero disables it (legacy).
+	PerIPSize int
 	// Stack selects the address family inside the tunnel. An IPv6 stack makes
 	// the public egress an IPv6 address.
 	Stack Stack
@@ -209,33 +223,55 @@ func NewWithOptions(ctx context.Context, log *slog.Logger, opts Options) (*Pool,
 	}
 	r := newRegistrar()
 	var socksCounter atomic.Uint64
-	pool, err := newPool(ctx, slogLogger{log: log}, size, func(ctx context.Context) (*exit, error) {
+	socksSources := func() []string {
+		list := opts.Socks5
+		if opts.Socks5File != "" {
+			if fromFile, err := readSocksFile(opts.Socks5File); err == nil && len(fromFile) > 0 {
+				list = fromFile
+			}
+		}
+		return list
+	}
+	// pickSource round-robins over usable SOCKS5 sources whose per-IP
+	// count is below the cap; the direct lane is one more source sharing
+	// the same cap, used when no SOCKS5 source is available/allowed.
+	pickSource := func(counts map[string]int) (string, bool) {
+		list := socksSources()
+		for tries := 0; tries < len(list); tries++ {
+			cand := list[socksCounter.Add(1)%uint64(len(list))]
+			if !socksUsable(cand) {
+				continue
+			}
+			if opts.PerIPSize > 0 && counts[cand] >= opts.PerIPSize {
+				continue
+			}
+			return cand, true
+		}
+		if len(list) == 0 || opts.SocksFallbackDirect {
+			if opts.PerIPSize > 0 && counts["direct"] >= opts.PerIPSize {
+				return "", false
+			}
+			return "direct", true
+		}
+		return "", false
+	}
+	pool, err := newPoolEx(ctx, slogLogger{log: log}, size, opts.PerIPSize, pickSource, func(ctx context.Context, source string) (*exit, error) {
 		reg, err := r.register(ctx)
 		if err != nil {
 			return nil, err
 		}
-		var source netip.Addr
+		var outer netip.Addr
 		if opts.SourceIPv6.IsValid() {
-			source, err = randomSource(opts.SourceIPv6)
+			outer, err = randomSource(opts.SourceIPv6)
 			if err != nil {
 				return nil, err
 			}
 		}
-		socksList := opts.Socks5
-		if opts.Socks5File != "" {
-			if list, err := readSocksFile(opts.Socks5File); err == nil && len(list) > 0 {
-				socksList = list
-			}
+		socks := source
+		if socks == "direct" {
+			socks = ""
 		}
-		socks := ""
-		for tries := 0; tries < len(socksList); tries++ {
-			cand := socksList[socksCounter.Add(1)%uint64(len(socksList))]
-			if socksUsable(cand) {
-				socks = cand
-				break
-			}
-		}
-		return newExitWithStack(ctx, reg, normalized, source, socks, opts.SocksFallbackDirect, opts.Socks5File, opts.SocksAutoRemove)
+		return newExitWithStack(ctx, reg, normalized, outer, socks, opts.SocksFallbackDirect, opts.Socks5File, opts.SocksAutoRemove)
 	})
 	if err != nil {
 		return nil, err
@@ -268,6 +304,12 @@ func randomSource(prefix netip.Prefix) (netip.Addr, error) {
 }
 
 func newPool(ctx context.Context, log logger, size int, create func(context.Context) (*exit, error)) (*Pool, error) {
+	return newPoolEx(ctx, log, size, 0, nil, func(ctx context.Context, _ string) (*exit, error) {
+		return create(ctx)
+	})
+}
+
+func newPoolEx(ctx context.Context, log logger, size int, perIPSize int, pickSource func(map[string]int) (string, bool), create func(context.Context, string) (*exit, error)) (*Pool, error) {
 	if size <= 0 {
 		size = DefaultPoolSize
 	}
@@ -286,15 +328,17 @@ func newPool(ctx context.Context, log logger, size int, create func(context.Cont
 	// leaving the pool stuck on its first egress forever.
 	poolCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	p := &Pool{
-		ctx:      poolCtx,
-		cancel:   cancel,
-		logger:   log,
-		size:     size,
-		preload:  preload,
-		newExit:  create,
-		reserved: make(map[string]bool),
-		cooling:  make(map[string]time.Time),
-		changed:  make(chan struct{}),
+		ctx:        poolCtx,
+		cancel:     cancel,
+		logger:     log,
+		size:       size,
+		preload:    preload,
+		perIPSize:  perIPSize,
+		pickSource: pickSource,
+		newExit:    create,
+		reserved:   make(map[string]bool),
+		cooling:    make(map[string]time.Time),
+		changed:    make(chan struct{}),
 	}
 	// The first registration gates readiness. Cloudflare can answer it with a
 	// rate limit even when this process has just started (the limit follows the
@@ -963,7 +1007,26 @@ func (p *Pool) createExit(ctx context.Context) (*exit, error) {
 		if closed {
 			return nil, ErrClosed
 		}
-		candidate, err := p.newExit(ctx)
+		source := "direct"
+		if p.pickSource != nil {
+			p.mu.Lock()
+			counts := make(map[string]int)
+			for _, e := range p.active {
+				if !e.isPenalized() {
+					counts[e.source]++
+				}
+			}
+			p.mu.Unlock()
+			picked, ok := p.pickSource(counts)
+			if !ok {
+				return nil, errPerIPFull
+			}
+			source = picked
+		}
+		candidate, err := p.newExit(ctx, source)
+		if err == nil && candidate.source == "" {
+			candidate.source = source
+		}
 		if err != nil {
 			return nil, err
 		}

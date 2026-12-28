@@ -269,7 +269,7 @@ func (m *RuntimeController) selectWARP(cfg config.Config) (*warp.Pool, string, b
 	if !cfg.Warp.Enabled {
 		return nil, "", false, nil
 	}
-	key := fmt.Sprintf("%d|%s|%s|%v", cfg.Warp.PoolSize, cfg.Warp.Stack, cfg.Warp.SourceIPv6, cfg.Warp.Socks5)
+	key := fmt.Sprintf("%d|%d|%s|%s|%v", cfg.Warp.PoolSize, cfg.Warp.PerIPPoolSize, cfg.Warp.Stack, cfg.Warp.SourceIPv6, cfg.Warp.Socks5)
 	if m.warpPool != nil && m.warpKey == key {
 		return m.warpPool, key, false, nil
 	}
@@ -294,7 +294,7 @@ func (m *RuntimeController) selectWARP(cfg config.Config) (*warp.Pool, string, b
 	}
 	ctx, cancel := context.WithTimeout(m.root, timeout)
 	defer cancel()
-	pool, err := warp.NewWithOptions(ctx, m.logger, warp.Options{Size: cfg.Warp.PoolSize, Stack: warp.Stack(cfg.Warp.Stack), SourceIPv6: source, Socks5: cfg.Warp.Socks5, Socks5File: cfg.Warp.Socks5File, SocksFallbackDirect: cfg.Warp.SocksFallbackDirect == nil || *cfg.Warp.SocksFallbackDirect, SocksAutoRemove: cfg.Warp.SocksAutoRemove != nil && *cfg.Warp.SocksAutoRemove})
+	pool, err := warp.NewWithOptions(ctx, m.logger, warp.Options{Size: cfg.Warp.PoolSize, PerIPSize: cfg.Warp.PerIPPoolSize, Stack: warp.Stack(cfg.Warp.Stack), SourceIPv6: source, Socks5: cfg.Warp.Socks5, Socks5File: cfg.Warp.Socks5File, SocksFallbackDirect: cfg.Warp.SocksFallbackDirect == nil || *cfg.Warp.SocksFallbackDirect, SocksAutoRemove: cfg.Warp.SocksAutoRemove != nil && *cfg.Warp.SocksAutoRemove})
 	if err != nil {
 		return nil, "", false, fmt.Errorf("initialize WARP egress: %w", err)
 	}
