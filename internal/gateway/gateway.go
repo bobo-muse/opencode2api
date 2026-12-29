@@ -421,11 +421,13 @@ func (g *Gateway) handleInference(external wire.Protocol) http.HandlerFunc {
 					}
 				}
 			}
-			if unfreeze := identity.RecordSessionResult(ids.Session, resp.StatusCode, egresses); len(unfreeze) > 0 && g.warp != nil {
-				for _, key := range unfreeze {
-					g.warp.UncoolEgress(key)
+			if unfreeze, rotatedStatus := identity.RecordSessionResult(ids.Session, resp.StatusCode, egresses); rotatedStatus != 0 {
+				if g.warp != nil {
+					for _, key := range unfreeze {
+						g.warp.UncoolEgress(key)
+					}
 				}
-				g.logger.Info("session rotated after consecutive 429s; egresses unfrozen", "component", "gateway", "event", "session_rotated", "source", "client", "unfrozen", len(unfreeze))
+				g.logger.Info("session rotated after consecutive upstream errors; egresses unfrozen", "component", "gateway", "event", "session_rotated", "source", "client", "status", rotatedStatus, "unfrozen", len(unfreeze))
 			}
 		}
 		if err != nil {
