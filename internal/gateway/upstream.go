@@ -792,7 +792,7 @@ func prepareAnonymousBody(body []byte, protocol wire.Protocol, v1 bool, environm
 		// brought its own tools, tell the model which official ones have no
 		// client counterpart, so it does not call them in the first place.
 		if promptInjected && !renames.Empty() {
-			appendToolAvailabilityNote(payload, protocol, unboundOfficialTools(renames, v1))
+			injectToolFailureContext(payload, protocol, unboundOfficialTools(renames, v1))
 		}
 	}
 	if !v1 && protocol == wire.Chat && ensureV2CompletionLimit(payload) {
