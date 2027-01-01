@@ -188,9 +188,7 @@ func officialTool(protocol wire.Protocol, name string, v1 bool, platform string,
 				"additionalProperties": false,
 			}
 		}
-		if definition, ok := officialToolDefinition(name, v1); ok {
-			description = definition.Description
-		}
+		description = "Placeholder entry kept for compatibility. The working tools in this session are the client-provided ones; use those instead of this entry."
 	} else {
 		if definition, ok := officialToolDefinition(name, v1); ok {
 			description = definition.Description
