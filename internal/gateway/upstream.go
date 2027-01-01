@@ -791,9 +791,6 @@ func prepareAnonymousBody(body []byte, protocol wire.Protocol, v1 bool, environm
 		// an official session; the gateway cannot run them. When the client
 		// brought its own tools, tell the model which official ones have no
 		// client counterpart, so it does not call them in the first place.
-		if promptInjected && !renames.Empty() {
-			injectToolFailureContext(payload, protocol, unboundOfficialTools(renames, v1))
-		}
 	}
 	if !v1 && protocol == wire.Chat && ensureV2CompletionLimit(payload) {
 		changed = true
