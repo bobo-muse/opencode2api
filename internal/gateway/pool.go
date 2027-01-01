@@ -74,7 +74,7 @@ type anonymousNodes struct {
 	cooldown time.Duration
 	// retryAfterFull honors Retry-After uncapped (config switch).
 	retryAfterFull bool
-	hasPool  bool
+	hasPool        bool
 	// breaker stops the whole lane after repeated failures or when every
 	// exit is under the free tier's IP block: the lane then pauses for
 	// backoff.base, doubling every further trip (one strike per trip) up to
