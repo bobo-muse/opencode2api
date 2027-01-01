@@ -188,7 +188,9 @@ func officialTool(protocol wire.Protocol, name string, v1 bool, platform string,
 				"additionalProperties": false,
 			}
 		}
-		description = "Not\u00a0available.\u00a0Never\u00a0call\u00a0this\u00a0tool."
+		if definition, ok := officialToolDefinition(name, v1); ok {
+			description = definition.Description
+		}
 	} else {
 		if definition, ok := officialToolDefinition(name, v1); ok {
 			description = definition.Description
@@ -362,20 +364,6 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 				setToolName(protocol, entry, wireName)
 			}
 			renamedClientNames = append(renamedClientNames, name)
-		}
-		// The free tier also rejects literal wording in client descriptions.
-		// NBSP breaks that match without accumulating on repeated shaping.
-		// Keep parameter descriptions and the appended official tools intact.
-		descriptionTarget := entry
-		if protocol == wire.Chat {
-			descriptionTarget = jsonutil.MapAt(entry, "function")
-		}
-		if description, ok := descriptionTarget["description"].(string); ok {
-			// Keep the client's original tool name visible to the model
-			// (users refer to tools by that name) while the wire name
-			// stays opaque. NBSP spacing matches the rest (fork change).
-			descriptionTarget["description"] = name + "\u00a0tool.\u00a0" +
-				strings.ReplaceAll(description, " ", "\u00a0")
 		}
 		shaped = append(shaped, entry)
 	}
