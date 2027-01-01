@@ -1,6 +1,6 @@
 # opencode2api
 
-[English](README.md) | [简体中文](README.zh-CN.md) | [Tiếng Việt](README.vi.md) | [Italiano](README.it.md)
+[English](README.md) | [简体中文](README.zh-CN.md) | [Tiếng Việt](README.vi.md) | [Italiano](README.it.md) | [Türkçe](README.tr.md)
 
 A Go gateway for OpenCode Zen and Zen Go. Clients use OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages; the gateway selects an available upstream and converts the request and response when the native protocol differs. System One decisions have a separate pass-through endpoint.
 
@@ -259,7 +259,7 @@ Use **Models & Quota** to start a Device OAuth login. Open the displayed officia
 
 | Connection | Scope and constraints |
 | --- | --- |
-| Go OAuth | Official Go subscription routes only; allowance is shown as unknown. |
+| Go OAuth | Official Go subscription routes only. Shows the selected workspace’s shared quota when available. |
 | Zen OAuth | Console PAYG using workspace credits; explicit acknowledgement is required before starting. Credit balance is shown as unknown. |
 
 Go and Zen pending logins, saved credentials, refresh state, and disconnect actions are separate. Hiding/leaving the page stops automatic polling; returning can resume an unexpired login. Logout cancels that session's pending logins and preserves completed connections. Canceling a pending login does not disconnect an existing account.
@@ -274,7 +274,7 @@ OAuth integration follows the upstream source snapshots listed in the management
 
 The API-key page creates, names, enables, disables, and deletes local keys. Generated keys contain 192 random bits. Custom keys accept 16–256 characters from letters, digits, `.`, `_`, and `-`; names accept 1–80 characters, with at most 200 keys. At least one must remain enabled. New requests observe changes immediately. There are no per-key model permissions, spending limits, or expiry settings.
 
-Manual Go-key quota comes from the configured Go upstream's `/v1/usage`: shared rolling/weekly/monthly percentage windows, not per-model balances. Keys can share the same allowance, so their percentages are not added. Successes cache for 60 seconds, failures for 15; old data is marked stale. OAuth quota/credits are unknown and are never inferred from manual keys or successful requests.
+Manual Go-key quota comes from the configured Go upstream's `/v1/usage`: shared rolling/weekly/monthly percentage windows, not per-model balances. Keys can share the same allowance, so their percentages are not added. Successes cache for 60 seconds, failures for 15; old data is marked stale. Go OAuth reads usage for the selected workspace from the official Go endpoint. Zen credits remain unknown.
 
 Rotation aliases `sota` and `sweet` use Go models and work with the three message endpoints, including streaming. Each group has a service-wide current model that stays after success and advances on failure. SOTA contains `deepseek-v4.1-flash`, `glm-5.3`, `grok-4.6`, `kimi-k3`, and `qwen3.8-max`; Sweet collects other eligible Go models. Availability follows actual discovery, not the fixed names. Aliases/order and the first-output timeout are editable in `/#rotation`.
 

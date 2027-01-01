@@ -352,10 +352,11 @@ func (p *Pool) Acquire(ctx context.Context) (*Lease, error) {
 	return p.acquire(ctx, "")
 }
 
-// AcquireAffinity is Acquire with session affinity (fork): the same
-// session id hashes to the same starting exit, so a conversation stays
-// on one WARP egress instead of spreading its 429s across the pool.
-// Penalized exits are skipped forward as usual.
+// AcquireAffinity is Acquire with session affinity: the same affinity key
+// hashes to the same starting exit, so a conversation stays on one WARP
+// egress instead of spreading across the pool (and spreading any
+// session-scoped 429s over every exit). Penalized exits are skipped
+// forward as usual; an empty affinity keeps round-robin.
 func (p *Pool) AcquireAffinity(ctx context.Context, affinity string) (*Lease, error) {
 	return p.acquire(ctx, affinity)
 }
