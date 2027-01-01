@@ -173,7 +173,7 @@ func New(cfg config.Config, logger *slog.Logger, monitor *telemetry.Metrics, war
 		transports:     transports,
 		zenNodes:       zenNodes,
 		goNodes:        goNodes,
-		anonymous:      anonymousPool(cfg.Anonymous, transports, cooldown, anonymousBackoffFromConfig(cfg.Models.AnonymousBackoff)),
+		anonymous:      anonymousPool(cfg.Anonymous, transports, cooldown, anonymousBackoffFromConfig(cfg.Models.AnonymousBackoff), cfg.Performance.AnonymousRetryAfterFull),
 		warp:           warpPool,
 		warpProxyOn403: warpProxyOn403FromEnv(),
 		warpBypass:     make(map[string]struct{}),

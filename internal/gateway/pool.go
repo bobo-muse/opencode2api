@@ -72,6 +72,8 @@ type anonymousNodes struct {
 	nodes    []*anonymousNode
 	next     atomic.Uint64
 	cooldown time.Duration
+	// retryAfterFull honors Retry-After uncapped (config switch).
+	retryAfterFull bool
 	hasPool  bool
 	// breaker stops the whole lane after repeated failures or when every
 	// exit is under the free tier's IP block: the lane then pauses for
@@ -110,8 +112,8 @@ type anonymousCursor struct {
 
 // anonymousPool builds one anonymous node per proxy transport, or an empty
 // pool when the anonymous tier is disabled.
-func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Duration, backoff anonymousBackoff) *anonymousNodes {
-	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff}
+func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Duration, backoff anonymousBackoff, retryAfterFull bool) *anonymousNodes {
+	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff, retryAfterFull: retryAfterFull}
 	if !enabled || transports == nil {
 		return pool
 	}
@@ -447,7 +449,11 @@ func (p *anonymousNodes) MarkFailure(node *anonymousNode, resp *http.Response, e
 	delay := p.cooldown * time.Duration(1<<min(failures-1, 3))
 	if resp != nil {
 		if retryAfter := parseRetryAfter(resp.Header.Get("Retry-After")); retryAfter > delay {
-			delay = min(retryAfter, p.cooldown*maxAnonymousRetryAfterMultiplier)
+			if p.retryAfterFull {
+				delay = retryAfter
+			} else {
+				delay = min(retryAfter, p.cooldown*maxAnonymousRetryAfterMultiplier)
+			}
 		}
 	}
 	node.cooldownUntil.Store(time.Now().Add(delay).UnixNano())

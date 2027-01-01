@@ -351,6 +351,10 @@ type PerformanceConfig struct {
 	// abusive stays out of the anonymous cursor. Upstream does not publish
 	// the block duration, so the default is a conservative 15 minutes.
 	FreeTierBlockSeconds int `json:"free_tier_block_seconds"`
+	// AnonymousRetryAfterFull honors an upstream Retry-After in full on
+	// the anonymous (static proxy) lane instead of capping it at 8x the
+	// base failure cooldown. Default false keeps upstream behavior.
+	AnonymousRetryAfterFull bool `json:"anonymous_retry_after_full"`
 }
 
 // AttemptTimeout returns the bound for a single upstream attempt. When
