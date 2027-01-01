@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -167,6 +168,7 @@ func RuntimeManager(root context.Context, configPath string, cfg config.Config, 
 	manager.start(runtime)
 	manager.metadata.Start(root)
 	manager.startAvailabilityChecks()
+	manager.startProxyFileWatch(cfg)
 	return manager, nil
 }
 
@@ -476,6 +478,50 @@ func (m *RuntimeController) applyLocked(candidate config.Config, persist bool) (
 	}
 	m.logger.Info("configuration applied", "component", "config", "event", "config_applied", "restart_required", result.RestartRequired, "restart_fields", result.RestartFields)
 	return result, nil
+}
+
+// startProxyFileWatch hot-reloads the proxyfile: when the file's mtime or
+// size changes, the config is reloaded (which re-reads proxyfile entries)
+// without a process restart. Polling every 5s keeps it dependency-free.
+func (m *RuntimeController) startProxyFileWatch(cfg config.Config) {
+	if cfg.ProxyFile == "" || m.configPath == "" {
+		return
+	}
+	path := cfg.ProxyFile
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(filepath.Dir(m.configPath), path)
+	}
+	go func() {
+		var lastMod time.Time
+		var lastSize int64 = -1
+		if info, err := os.Stat(path); err == nil {
+			lastMod, lastSize = info.ModTime(), info.Size()
+		}
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-m.root.Done():
+				return
+			case <-ticker.C:
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			if info.ModTime().Equal(lastMod) && info.Size() == lastSize {
+				continue
+			}
+			lastMod, lastSize = info.ModTime(), info.Size()
+			if _, err := m.Reload(); err != nil {
+				if m.logger != nil {
+					m.logger.Warn("proxyfile hot reload failed", "component", "config", "event", "proxyfile_reload_failed", "error", err)
+				}
+			} else if m.logger != nil {
+				m.logger.Info("proxyfile hot reloaded", "component", "config", "event", "proxyfile_reloaded", "path", path)
+			}
+		}
+	}()
 }
 
 // Reload re-reads the config file and applies it without rewriting it, unless
