@@ -81,8 +81,15 @@ type ReasoningConfig struct {
 // is fail-closed: a configuration that enables WARP is rejected when no exit
 // can be established.
 type WarpConfig struct {
-	Enabled       bool   `json:"enabled"`
-	PoolSize      int    `json:"pool_size,omitempty"`
+	Enabled  bool `json:"enabled"`
+	PoolSize int  `json:"pool_size,omitempty"`
+	// PerIPPoolSize caps exits per outer source IP (fork, Ken 2026-12-29):
+	// each SOCKS5 source and the direct lane share this per-IP limit
+	// (1-32, the original pool_size range), while PoolSize is the total
+	// ceiling across all sources. Zero means unset: legacy behaviour,
+	// where PoolSize alone caps the pool (and itself stays <= 32 unless
+	// PerIPPoolSize is set).
+	PerIPPoolSize int    `json:"per_ip_pool_size,omitempty"`
 	Stack         string `json:"stack,omitempty"`
 	ProxyFallback bool   `json:"proxy_fallback,omitempty"`
 	// ExcludeModels lists model IDs that must bypass WARP and use the
@@ -125,8 +132,18 @@ func (w *WarpConfig) Normalize() error {
 		return fmt.Errorf("warp.stack: %w", err)
 	}
 	w.Stack = string(stack)
-	if w.PoolSize < 1 || w.PoolSize > 32 {
-		return errors.New("warp.pool_size must be between 1 and 32")
+	if w.PerIPPoolSize < 0 || w.PerIPPoolSize > 32 {
+		return errors.New("warp.per_ip_pool_size must be between 1 and 32")
+	}
+	// Total ceiling: without a per-IP cap the legacy 1-32 range applies;
+	// with one, many sources may each hold up to PerIPPoolSize exits, so
+	// the total may grow to 512 (still bounded against runaway refill).
+	maxPool := 32
+	if w.PerIPPoolSize > 0 {
+		maxPool = 512
+	}
+	if w.PoolSize < 1 || w.PoolSize > maxPool {
+		return fmt.Errorf("warp.pool_size must be between 1 and %d", maxPool)
 	}
 	w.ExcludeModels = normalizeModelList(w.ExcludeModels)
 	w.SourceIPv6 = strings.TrimSpace(w.SourceIPv6)

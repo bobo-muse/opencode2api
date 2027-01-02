@@ -60,7 +60,10 @@ func ParseStack(value string) (Stack, error) {
 }
 
 type exit struct {
-	id        string
+	id string
+	// source identifies the outer lane this exit was created through:
+	// a SOCKS5 URL, or "direct". Per-IP pool limits count by source.
+	source    string
 	egress    netip.Addr
 	stack     Stack
 	device    *device.Device
