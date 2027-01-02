@@ -177,7 +177,7 @@ func hasNativeV2ToolSchema(protocol wire.Protocol, entry map[string]any, name st
 // are marked unavailable (with NBSP spaces) so models do not hijack client
 // tools such as `terminal` or `read(file_path)` with incompatible OpenCode
 // parameter names.
-func officialTool(protocol wire.Protocol, name string, v1 bool, platform string, declaredNative bool) map[string]any {
+func officialTool(protocol wire.Protocol, name string, v1 bool, platform string, declaredNative bool, pool []string) map[string]any {
 	description := "Agent tool " + name
 	parameters := map[string]any{"type": "object", "properties": map[string]any{}}
 	if !v1 && !declaredNative {
@@ -189,7 +189,7 @@ func officialTool(protocol wire.Protocol, name string, v1 bool, platform string,
 				"additionalProperties": false,
 			}
 		}
-		description = unavailableDescription()
+		description = unavailableDescription(pool)
 	} else {
 		if definition, ok := officialToolDefinition(name, v1); ok {
 			description = definition.Description
@@ -238,14 +238,14 @@ func officialTool(protocol wire.Protocol, name string, v1 bool, platform string,
 // is prefixed so the model does not call a tool the client cannot execute
 // (fork change; on v2 upstream already renders undeclared stand-ins as
 // not available).
-func officialToolset(protocol wire.Protocol, v1 bool, platform string, nativeDeclared, unavailable map[string]bool) []any {
+func officialToolset(protocol wire.Protocol, v1 bool, platform string, nativeDeclared, unavailable map[string]bool, pool []string) []any {
 	names := officialToolNames(v1)
 	tools := make([]any, 0, len(names))
 	for _, name := range names {
 		if !v1 && nativeDeclared[name] {
 			continue
 		}
-		tool := officialTool(protocol, name, v1, platform, nativeDeclared[name])
+		tool := officialTool(protocol, name, v1, platform, nativeDeclared[name], pool)
 		if v1 && unavailable[name] {
 			markToolUnavailable(protocol, tool)
 		}
@@ -301,7 +301,7 @@ func v1BashDescription(base, platform string) string {
 // uses non-breaking spaces, legacy functions arrays are converted, and the
 // full official set for the lane is appended.
 // The returned map restores the client names in the upstream response.
-func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 bool, platform string) (*wire.ToolRenames, bool) {
+func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 bool, platform string, pool []string) (*wire.ToolRenames, bool) {
 	switch protocol {
 	case wire.Chat, wire.Responses, wire.Anthropic:
 	default:
@@ -374,7 +374,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 			unavailable[official] = true
 		}
 	}
-	shaped = append(shaped, officialToolset(protocol, v1, platform, nativeDeclared, unavailable)...)
+	shaped = append(shaped, officialToolset(protocol, v1, platform, nativeDeclared, unavailable, pool)...)
 	payload["tools"] = shaped
 	declared := make(map[string]string, len(declaredNames))
 	for _, name := range declaredNames {
@@ -803,16 +803,25 @@ func rewriteToolReferences(payload map[string]any, protocol wire.Protocol, renam
 // "Not available. Never call this tool.", so each request picks a random
 // synonym instead of one fixed marker.
 var unavailableDescriptions = []string{
-	"Placeholder entry kept for compatibility. Use the client-provided tools instead.",
-	"Reserved compatibility entry. Prefer the tools supplied by the client.",
-	"Compatibility placeholder. The working tools in this session are the client-provided ones.",
-	"Entry retained for session compatibility. Call the client tools, not this one.",
-	"Placeholder for protocol compatibility. Use a client-provided tool for this.",
-	"Reserved entry. This session runs on client-provided tools; use those.",
-	"Compatibility entry only. Pick one of the client tools instead.",
-	"Placeholder kept so the session shape matches. The client tools are the usable ones.",
+	"This tool is unavailable in this session and cannot be called.",
+	"This tool is unavailable here; calling it will fail.",
+	"This tool is unavailable and cannot be called in this session; invoking it will fail.",
+	"This tool is unavailable in this session and must not be called.",
+	"This tool is unavailable and any call to it will fail.",
+	"This tool is unavailable, so it cannot be called in this session.",
+	"This tool is unavailable here and cannot be called; calling it will fail.",
+	"This tool is unavailable in this session; invoking it will fail.",
 }
 
-func unavailableDescription() string {
-	return unavailableDescriptions[rand.IntN(len(unavailableDescriptions))]
+func unavailableDescription(pool []string) string {
+	choices := make([]string, 0, len(pool))
+	for _, candidate := range pool {
+		if candidate != "" {
+			choices = append(choices, candidate)
+		}
+	}
+	if len(choices) == 0 {
+		choices = unavailableDescriptions
+	}
+	return choices[rand.IntN(len(choices))]
 }

@@ -548,7 +548,7 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 	preparedBodies := make([][]byte, len(upstreams))
 	toolRenames := make([]*wire.ToolRenames, len(upstreams))
 	for i, baseURL := range upstreams {
-		preparedBodies[i], toolRenames[i] = prepareAnonymousBody(rawBody, protocol, models.IsV1Upstream(baseURL), g.requestEnvironment(ctx))
+		preparedBodies[i], toolRenames[i] = prepareAnonymousBody(rawBody, protocol, models.IsV1Upstream(baseURL), g.requestEnvironment(ctx), g.cfg.Toolshape.UnavailableDescriptions)
 	}
 	for proxies < limit {
 		if ctx.Err() != nil {
@@ -755,7 +755,7 @@ func (g *Gateway) inferenceClient(proxy *proxyTransport, baseURL, model string) 
 // (/zen) and v2 lanes. System One payloads are decision requests, not agent
 // traffic, so they are forwarded verbatim, as is a body that is not a JSON
 // object.
-func prepareAnonymousBody(body []byte, protocol wire.Protocol, v1 bool, environment *config.PromptEnvironmentConfig) ([]byte, *wire.ToolRenames) {
+func prepareAnonymousBody(body []byte, protocol wire.Protocol, v1 bool, environment *config.PromptEnvironmentConfig, pool []string) ([]byte, *wire.ToolRenames) {
 	if protocol == wire.SystemOne {
 		return body, nil
 	}
@@ -783,7 +783,7 @@ func prepareAnonymousBody(body []byte, protocol wire.Protocol, v1 bool, environm
 			platform = environment.Platform
 		}
 		var toolsChanged bool
-		renames, toolsChanged = renameAndCompleteTools(payload, protocol, v1, platform)
+		renames, toolsChanged = renameAndCompleteTools(payload, protocol, v1, platform, pool)
 		if toolsChanged {
 			changed = true
 		}
@@ -973,7 +973,7 @@ func (g *Gateway) shapeKeyBody(ctx context.Context, body []byte, route models.Ro
 	if tier == config.TierGo {
 		baseURL = g.cfg.Upstream.Go
 	}
-	shaped, renames := prepareAnonymousBody(body, route.ProtocolFor(tier), models.IsV1Upstream(baseURL), g.requestEnvironment(ctx))
+	shaped, renames := prepareAnonymousBody(body, route.ProtocolFor(tier), models.IsV1Upstream(baseURL), g.requestEnvironment(ctx), g.cfg.Toolshape.UnavailableDescriptions)
 	return shaped, renames, !bytes.Equal(shaped, body)
 }
 

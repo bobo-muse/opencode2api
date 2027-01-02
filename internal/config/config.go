@@ -52,8 +52,18 @@ type Config struct {
 	WebUI             WebUIConfig                  `json:"webui"`
 	Prefer            Tier                         `json:"prefer"`
 	Reasoning         ReasoningConfig              `json:"reasoning"`
+	Toolshape         ToolshapeConfig              `json:"toolshape,omitempty"`
 
 	effectiveProxies []string
+}
+
+// ToolshapeConfig controls the wording used for official tools the client did
+// not declare.
+type ToolshapeConfig struct {
+	// UnavailableDescriptions is a user-supplied rotating pool of descriptions
+	// for unavailable tools. Empty uses the built-in pool; the override lets an
+	// operator swap the wording without rebuilding if upstream flags it.
+	UnavailableDescriptions []string `json:"unavailable_descriptions,omitempty"`
 }
 
 // ReasoningConfig forces a thinking level for requests that do not state one.
